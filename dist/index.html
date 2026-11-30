@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pluxee Merchant Map India</title>
+<meta name="description" content="Explore selected Pluxee Meal Card merchants across India.">
+<link rel="stylesheet" href="./leaflet/leaflet.css">
+<style>
+*{box-sizing:border-box}body{margin:0;color:#152c28;background:#f7f8f4;font:15px/1.5 system-ui,sans-serif}button,input,select{font:inherit}a{color:#126148;text-underline-offset:3px}header{background:#113e34;color:white;padding:28px clamp(18px,5vw,70px);display:flex;gap:20px;align-items:center;justify-content:space-between;flex-wrap:wrap}h1{font-size:clamp(28px,4vw,48px);margin:2px 0;letter-spacing:-.045em;line-height:1.1}.kicker{color:#c6ef8d;font-size:13px;font-weight:700;letter-spacing:.09em;text-transform:uppercase}header p{margin:9px 0 0;color:#deeae2}main{max-width:1550px;margin:auto;padding:24px clamp(12px,4vw,52px)}.layout{display:grid;grid-template-columns:minmax(285px,365px) 1fr;gap:16px;align-items:start}.panel,.map-wrap{background:#fff;border:1px solid #dce5db;border-radius:15px;overflow:hidden}.filters{padding:15px;display:grid;gap:9px;border-bottom:1px solid #e7ede6}input,select,button{min-height:42px;border:1px solid #cbd9ce;background:#fff;color:inherit;border-radius:8px;padding:8px 10px}button,select{cursor:pointer}.row{display:grid;grid-template-columns:1fr 1fr;gap:8px}.row>*{min-width:0}.count{font-weight:700;padding:12px 15px 8px;margin:0}.results{overflow:auto;max-height:454px;padding:0 10px 10px}.item{padding:10px 7px;border-top:1px solid #e7ede6;display:flex;align-items:center;gap:9px}.item button{border:0;text-align:left;background:transparent;flex:1;padding:2px 4px}.item button:hover,.item button[aria-pressed=true]{background:#eaf5e9}.item small{display:block;color:#51665f}.item a{font-size:13px;white-space:nowrap}.empty{padding:10px}#map{height:610px;background:#e3ece5;isolation:isolate}.map-note{margin:0;padding:10px 14px;color:#4c635a;font-size:13px}.pin{display:grid;place-items:center;background:#18664f;border:2px solid #fff;border-radius:50%;box-shadow:0 2px 6px #173f3980;color:white;font-weight:bold}.pin span{font-size:16px;line-height:1}.outlet-actions{display:flex;flex-wrap:wrap;gap:3px 10px}.item .outlet-actions{flex:0 0 auto;flex-direction:column;align-items:flex-start}.popup .outlet-actions{margin:4px 0 10px}.sources{margin-top:14px;color:#4c635a;font-size:13px}.sources a{margin-right:10px}.map-error{padding:16px;display:block}.map-error[hidden]{display:none}:focus-visible{outline:3px solid #147d65;outline-offset:2px}@media(max-width:740px){.layout{grid-template-columns:1fr}.map-wrap{grid-row:1}#map{height:43vh;min-height:280px}.results{max-height:350px}main{padding-top:14px}}
+</style>
+</head>
+<body>
+<header><div><div class="kicker">India · Meal Card</div><h1>Pluxee merchant map</h1><p>Find places that accept your Pluxee Meal Card.</p></div></header>
+<main>
+<div class="layout">
+<section class="panel" aria-label="Find outlets">
+<div class="filters"><input id="search" type="search" aria-label="Search outlets or cities" placeholder="Search outlet or city"><div class="row"><select id="city" aria-label="City"><option value="">All cities</option></select><button id="near">Near me</button></div></div>
+<p class="count" id="count" aria-live="polite"></p><div class="results" id="results"></div>
+</section>
+<section class="map-wrap" aria-label="Outlet map"><div id="map"><p class="map-error" id="map-error" hidden>The basemap could not load. You can still filter outlets and open directions from the list.</p></div><p class="map-note">Listings are a partial snapshot of Pluxee’s Meal Card directory, captured 24 November 2026. Confirm acceptance with the outlet before visiting.</p></section>
+</div>
+<div class="sources">Sources <a href="https://www.pluxee.in/helpcenter/consumer/search-pluxee-affiliated-merchants/">Pluxee India merchant directory guide</a></div>
+</main>
+<script src="./outlets.js"></script>
+<script src="./contacts.js"></script>
+<script src="./leaflet/leaflet.js"></script>
+<script>
+const outlets = window.pluxeeOutlets || [];
+const search = document.querySelector('#search');
+const city = document.querySelector('#city');
+const near = document.querySelector('#near');
+const count = document.querySelector('#count');
+const results = document.querySelector('#results');
+const map = window.L ? L.map('map', {scrollWheelZoom: false}).setView([22.5, 79], 5) : null;
+const pins = map && L.layerGroup().addTo(map);
+let visible = [];
+let pageSize = 40;
+let activeOutlet;
+let locationPoint;
+let locationCircle;
+let selectedButton;
+if (map) {
+  const tiles = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'}).addTo(map);
+  tiles.on('tileerror', () => { document.querySelector('#map-error').hidden = false; });
+  tiles.on('tileload', () => { document.querySelector('#map-error').hidden = true; });
+} else {
+  document.querySelector('#map-error').hidden = false;
+  document.querySelector('#map').style.height = 'auto';
+}
+for (const name of [...new Set(outlets.map(outlet => outlet[1]))].sort()) city.add(new Option(name, name));
+function directions(outlet) {
+  return 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(outlet[2] + ',' + outlet[3]);
+}
+function externalLink(href, label) {
+  const anchor = document.createElement('a');
+  anchor.href = href;
+  anchor.target = '_blank';
+  anchor.rel = 'noopener';
+  anchor.textContent = label;
+  return anchor;
+}
+function outletActions(outlet) {
+  const actions = document.createElement('div');
+  actions.className = 'outlet-actions';
+  const [name] = outlet;
+  const directionLink = externalLink(directions(outlet), 'Directions ↗');
+  directionLink.setAttribute('aria-label', 'Directions to ' + name);
+  actions.append(directionLink);
+  const contact = window.pluxeeContacts?.[JSON.stringify(outlet)];
+  if (contact) {
+    const call = document.createElement('a');
+    call.href = 'tel:' + contact.phone;
+    call.textContent = contact.phone;
+    call.setAttribute('aria-label', 'Call ' + name + ' at ' + contact.phone);
+    actions.append(call, externalLink(contact.source, 'Phone source ↗'));
+  }
+  return actions;
+}
+function distance(outlet) {
+  const radians = Math.PI / 180;
+  const a = locationPoint[0] * radians;
+  const b = outlet[2] * radians;
+  const h = Math.sin((a - b) / 2) ** 2 + Math.cos(a) * Math.cos(b) * Math.sin((locationPoint[1] - outlet[3]) * radians / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(Math.min(1, h)));
+}
+function render() {
+  const query = search.value.trim().toLowerCase();
+  visible = outlets.filter(outlet => (!city.value || city.value === outlet[1]) && (outlet[0] + ' ' + outlet[1] + ' ' + outlet[4]).toLowerCase().includes(query));
+  if (locationPoint) {
+    visible = visible.map(outlet => [outlet, distance(outlet)]).sort((a, b) => a[1] - b[1]).map(entry => entry[0]);
+  }
+  count.textContent = visible.length.toLocaleString('en-IN') + (visible.length === 1 ? ' outlet' : ' outlets') + (locationPoint ? ' · nearest first' : '');
+  activeOutlet = null;
+  pageSize = 40;
+  renderList();
+  if (!map) return;
+  if (locationPoint) {
+    const closest = visible[0];
+    map.setView(locationPoint, closest && distance(closest) < 30 ? 15 : 10);
+  } else if (visible.length) {
+    if (!query && !city.value) map.setView([22.5, 79], 5);
+    else map.fitBounds(visible.map(outlet => [outlet[2], outlet[3]]), {padding:[38,38], maxZoom:13});
+  }
+  renderPins();
+}
+function renderList() {
+  results.replaceChildren();
+  selectedButton = null;
+  if (!visible.length) {
+    const empty = document.createElement('p');
+    empty.className = 'empty';
+    empty.textContent = 'No matching outlets. Try another search.';
+    results.append(empty);
+  }
+  for (const outlet of visible.slice(0, pageSize)) {
+    const [name, town, lat, lng, address] = outlet;
+    const row = document.createElement('div');
+    row.className = 'item';
+    const title = document.createElement(map ? 'button' : 'div');
+    title.textContent = name;
+    const detail = document.createElement('small');
+    detail.textContent = [address, town, locationPoint ? distance(outlet).toFixed(1) + ' km' : ''].filter(Boolean).join(' · ');
+    title.append(detail);
+    row.append(title, outletActions(outlet));
+    results.append(row);
+    if (!map) continue;
+    title.type = 'button';
+    title.setAttribute('aria-pressed', String(activeOutlet === outlet));
+    title.onclick = () => {
+      selectedButton?.setAttribute('aria-pressed', 'false');
+      title.setAttribute('aria-pressed', 'true');
+      selectedButton = title;
+      activeOutlet = outlet;
+      map.setView([lat, lng], 16);
+      renderPins();
+    };
+  }
+  if (pageSize < visible.length) {
+    const more = document.createElement('button');
+    more.textContent = 'Show more outlets';
+    more.onclick = () => {
+      const previousSize = pageSize;
+      pageSize += 40;
+      renderList();
+      results.children[previousSize]?.querySelector('button, a')?.focus();
+    };
+    results.append(more);
+  }
+}
+function renderPins() {
+  pins.clearLayers();
+  if (!visible.length) return;
+  const bounds = map.getBounds().pad(.05);
+  const groups = new Map();
+  const zoom = map.getZoom();
+  for (const outlet of visible) {
+    const point = [outlet[2], outlet[3]];
+    if (!bounds.contains(point)) continue;
+    const pixel = map.project(point, zoom);
+    const key = Math.floor(pixel.x / 46) + ',' + Math.floor(pixel.y / 46);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(outlet);
+  }
+  for (const group of groups.values()) {
+    const outlet = group.includes(activeOutlet) ? activeOutlet : group[0];
+    const point = [outlet[2], outlet[3]];
+    const label = group.length === 1 ? outlet[0] : group.length + ' outlets';
+    const marker = L.marker(point, {title: label, alt: label, icon: L.divIcon({
+      className: 'pin',
+      html: group.length === 1 ? '<span aria-hidden="true">•</span>' : String(group.length),
+      iconSize: group.length === 1 ? [23,23] : [34,34]
+    })}).addTo(pins);
+    if (group.length > 1 && zoom < 16 && !group.includes(activeOutlet)) {
+      marker.on('click', () => map.setView(point, Math.min(16, zoom + 3)));
+      continue;
+    }
+    const popup = document.createElement('div');
+    popup.className = 'popup';
+    const shown = [outlet, ...group.filter(row => row !== outlet)].slice(0, 8);
+    for (const row of shown) {
+      const detail = document.createElement('div');
+      detail.textContent = row[0] + (row[4] ? ' · ' + row[4] : '');
+      detail.append(outletActions(row));
+      popup.append(detail);
+    }
+    if (group.length > shown.length) {
+      const extra = document.createElement('p');
+      extra.textContent = 'More outlets are available in the results list.';
+      popup.append(extra);
+    }
+    marker.bindPopup(popup, {autoPan: false, maxHeight: 190});
+    if (group.includes(activeOutlet)) marker.openPopup();
+  }
+}
+map?.on('moveend', renderPins);
+let searchTimer;
+search.addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(render, 130);
+});
+city.addEventListener('change', () => {
+  locationPoint = null;
+  locationCircle?.remove();
+  near.textContent = 'Near me';
+  render();
+});
+near.addEventListener('click', () => {
+  if (!navigator.geolocation) { near.textContent = 'Unavailable'; return; }
+  near.disabled = true;
+  near.textContent = 'Locating…';
+  navigator.geolocation.getCurrentPosition(({coords}) => {
+    locationPoint = [coords.latitude, coords.longitude];
+    city.value = '';
+    near.disabled = false;
+    near.textContent = 'Near me';
+    locationCircle?.remove();
+    if (map) locationCircle = L.circleMarker(locationPoint, {radius:7, color:'#17478a', fillColor:'#5e9bff', fillOpacity:1}).addTo(map).bindTooltip('Your location');
+    render();
+  }, () => { near.disabled = false; near.textContent = 'Location unavailable'; }, {timeout:10000});
+});
+render();
+</script>
+</body>
+</html>
